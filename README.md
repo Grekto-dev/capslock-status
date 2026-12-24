@@ -32,7 +32,7 @@ A native, ultra-lightweight Linux port of [CapsLockIndicator](https://github.com
 - **Modern Settings Interface**:
   - Clean Linux Mint-styled configuration window with dark cards, accent colors, and responsive tabs.
   - Instant live retranslation across English, Portuguese, German, Spanish, and French.
-  - Customizable display duration, screen position (9 positions), persistent overlays, and alert sounds.
+  - Customizable display duration, screen position (9 positions), display monitor (`primary`, `all`, or any connected output), persistent overlays, and alert sounds.
 - **Lightweight Debian Package (`.deb`)**:
   - Fully packaged with vector SVG icons, `.desktop` launcher, and system-wide binaries.
 
@@ -57,7 +57,7 @@ Download the latest `.deb` package from the [Releases page](https://github.com/G
 
 ```bash
 # Install the downloaded package
-sudo dpkg -i capslock-status_1.0.0_amd64.deb
+sudo dpkg -i capslock-status_1.1.0_amd64.deb
 sudo apt-get install -f
 ```
 
@@ -131,6 +131,7 @@ Main Options:
 OSD Options:
       --no-osd             Disable on-screen display notifications
       --position POS       Position: bottom-right, bottom-center, top-right, center, etc.
+      --monitor MON        Monitor: primary, all, or output name (e.g. HDMI-1, HDMI-2)
       --duration MS        Notification display time in milliseconds (default: 1200)
       --sticky             Keep notification visible while key is active
 

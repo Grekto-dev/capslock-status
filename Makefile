@@ -74,7 +74,7 @@ test: $(TARGET)
 	@echo "=== Todos os testes passaram com sucesso! ==="
 
 DEB_ARCH ?= $(shell dpkg --print-architecture 2>/dev/null || echo amd64)
-DEB_VERSION = 1.0.0
+DEB_VERSION = 1.1.0
 DEB_PACKAGE = capslock-status_$(DEB_VERSION)_$(DEB_ARCH).deb
 
 deb: all strip

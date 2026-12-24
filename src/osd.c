@@ -3,84 +3,255 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdint.h>
 #include <dlfcn.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
 
-// Sets _NET_WM_WINDOW_OPACITY without flushing, so callers can batch several requests into one write.
-static void osd_set_opacity_nf(OSDContext *osd, float opacity) {
-    if (opacity < 0.0f) opacity = 0.0f;
-    if (opacity > 1.0f) opacity = 1.0f;
-    osd->current_opacity = opacity;
-
+// Sets _NET_WM_WINDOW_OPACITY on a single window without flushing.
+static void osd_set_window_opacity_nf(OSDContext *osd, Window win, float opacity) {
     // Compute in double and clamp: in float, 1.0f * 0xFFFFFFFF rounds up to 2^32, which overflows
     // uint32_t and wraps to 0 (fully transparent) - a one-frame blink at the start of the fade-out.
     double scaled = (double)opacity * 4294967295.0;
     if (scaled < 0.0) scaled = 0.0;
     if (scaled > 4294967295.0) scaled = 4294967295.0;
     uint32_t val = (uint32_t)scaled;
-    XChangeProperty(osd->display, osd->window, osd->atom_net_opacity, XA_CARDINAL, 32,
+    XChangeProperty(osd->display, win, osd->atom_net_opacity, XA_CARDINAL, 32,
                     PropModeReplace, (unsigned char *)&val, 1);
 }
 
-// Parking spot used while the (always-mapped) OSD window is invisible.
-static int osd_hidden_x(const OSDContext *osd) { return -(osd->width + 200); }
-static int osd_hidden_y(const OSDContext *osd) { return -(osd->height + 200); }
+// Sets _NET_WM_WINDOW_OPACITY on all active OSD windows without flushing.
+static void osd_set_opacity_nf(OSDContext *osd, float opacity) {
+    if (opacity < 0.0f) opacity = 0.0f;
+    if (opacity > 1.0f) opacity = 1.0f;
+    osd->current_opacity = opacity;
 
+    for (int i = 0; i < osd->active_window_count; i++) {
+        if (osd->windows[i]) {
+            osd_set_window_opacity_nf(osd, osd->windows[i], opacity);
+        }
+    }
+}
 
-static void calculate_coords(Display *d, int screen, int win_w, int win_h, const AppConfig *config, int *out_x, int *out_y) {
-    int sw = DisplayWidth(d, screen);
-    int sh = DisplayHeight(d, screen);
+static int query_all_monitors(OSDContext *osd, MonitorRect *out, int max_out) {
+    if (!osd || !osd->display || !out || max_out <= 0) return 0;
 
-    int x = 0, y = 0;
+    int count = 0;
+    int min_x = 0, min_y = 0;
+
+    if (osd->randr_available && osd->randr.get_monitors && osd->randr.free_monitors) {
+        int major = 0, minor = 0;
+        bool has_rr15 = true;
+        if (osd->randr.query_version) {
+            if (!osd->randr.query_version(osd->display, &major, &minor) ||
+                major < 1 || (major == 1 && minor < 5)) {
+                has_rr15 = false;
+            }
+        }
+        if (has_rr15) {
+            int n = 0;
+            Window root = RootWindow(osd->display, osd->screen);
+            RandrMonitorInfo *mons = osd->randr.get_monitors(osd->display, root, True, &n);
+            if (mons && n > 0) {
+                bool found_primary = false;
+                for (int i = 0; i < n && count < max_out; i++) {
+                    if (mons[i].width <= 0 || mons[i].height <= 0) continue;
+                    MonitorRect *r = &out[count];
+                    r->x = mons[i].x;
+                    r->y = mons[i].y;
+                    r->width = mons[i].width;
+                    r->height = mons[i].height;
+                    r->primary = mons[i].primary ? true : false;
+                    r->name[0] = '\0';
+                    if (mons[i].name != None) {
+                        char *nm = XGetAtomName(osd->display, mons[i].name);
+                        if (nm) {
+                            strncpy(r->name, nm, sizeof(r->name) - 1);
+                            XFree(nm);
+                        }
+                    }
+                    if (r->name[0] == '\0') {
+                        snprintf(r->name, sizeof(r->name), "Monitor-%d", count + 1);
+                    }
+                    if (count == 0 || r->x < min_x) min_x = r->x;
+                    if (count == 0 || r->y < min_y) min_y = r->y;
+                    if (r->primary) found_primary = true;
+                    count++;
+                }
+                if (count > 0 && !found_primary) {
+                    out[0].primary = true;
+                }
+                osd->randr.free_monitors(mons);
+            } else if (mons) {
+                osd->randr.free_monitors(mons);
+            }
+        }
+    }
+
+    if (count == 0) {
+        out[0].x = 0;
+        out[0].y = 0;
+        out[0].width = DisplayWidth(osd->display, osd->screen);
+        out[0].height = DisplayHeight(osd->display, osd->screen);
+        out[0].primary = true;
+        strncpy(out[0].name, "default", sizeof(out[0].name) - 1);
+        count = 1;
+        min_x = 0;
+        min_y = 0;
+    }
+
+    osd->park_x = min_x - osd->width - 200;
+    osd->park_y = min_y - osd->height - 200;
+    return count;
+}
+
+static bool rect_already_present(const MonitorRect *list, int count, const MonitorRect *cand) {
+    for (int i = 0; i < count; i++) {
+        if (list[i].x == cand->x && list[i].y == cand->y &&
+            list[i].width == cand->width && list[i].height == cand->height) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int select_target_monitors(OSDContext *osd, const AppConfig *config,
+                                  MonitorRect *targets, int max_targets) {
+    MonitorRect all[MAX_OSD_MONITORS];
+    int total = query_all_monitors(osd, all, MAX_OSD_MONITORS);
+    if (total <= 0) return 0;
+
+    const char *pref = (config && config->monitor[0] != '\0') ? config->monitor : "primary";
+
+    if (strcasecmp(pref, "all") == 0) {
+        int n = 0;
+        for (int i = 0; i < total && n < max_targets; i++) {
+            // Avoid stacking duplicate windows on mirrored monitors with identical geometry.
+            if (!rect_already_present(targets, n, &all[i])) {
+                targets[n++] = all[i];
+            }
+        }
+        return n > 0 ? n : 0;
+    }
+
+    if (strcasecmp(pref, "primary") != 0) {
+        for (int i = 0; i < total; i++) {
+            if (strcasecmp(all[i].name, pref) == 0) {
+                targets[0] = all[i];
+                return 1;
+            }
+        }
+    }
+
+    // Default or fallback when the configured monitor is disconnected: primary monitor.
+    for (int i = 0; i < total; i++) {
+        if (all[i].primary) {
+            targets[0] = all[i];
+            return 1;
+        }
+    }
+
+    targets[0] = all[0];
+    return 1;
+}
+
+static void calculate_coords(const MonitorRect *mon, int win_w, int win_h, const AppConfig *config, int *out_x, int *out_y) {
+    int sw = mon->width;
+    int sh = mon->height;
+
+    int lx = 0, ly = 0;
     int mx = config->margin_x;
     int my = config->margin_y;
 
     switch (config->position) {
         case POS_TOP_LEFT:
-            x = mx;
-            y = my;
+            lx = mx;
+            ly = my;
             break;
         case POS_TOP_CENTER:
-            x = (sw - win_w) / 2;
-            y = my;
+            lx = (sw - win_w) / 2;
+            ly = my;
             break;
         case POS_TOP_RIGHT:
-            x = sw - win_w - mx;
-            y = my;
+            lx = sw - win_w - mx;
+            ly = my;
             break;
         case POS_MIDDLE_LEFT:
-            x = mx;
-            y = (sh - win_h) / 2;
+            lx = mx;
+            ly = (sh - win_h) / 2;
             break;
         case POS_CENTER:
-            x = (sw - win_w) / 2;
-            y = (sh - win_h) / 2;
+            lx = (sw - win_w) / 2;
+            ly = (sh - win_h) / 2;
             break;
         case POS_MIDDLE_RIGHT:
-            x = sw - win_w - mx;
-            y = (sh - win_h) / 2;
+            lx = sw - win_w - mx;
+            ly = (sh - win_h) / 2;
             break;
         case POS_BOTTOM_LEFT:
-            x = mx;
-            y = sh - win_h - my;
+            lx = mx;
+            ly = sh - win_h - my;
             break;
         case POS_BOTTOM_CENTER:
-            x = (sw - win_w) / 2;
-            y = sh - win_h - my;
+            lx = (sw - win_w) / 2;
+            ly = sh - win_h - my;
             break;
         case POS_BOTTOM_RIGHT:
         default:
-            x = sw - win_w - mx;
-            y = sh - win_h - my;
+            lx = sw - win_w - mx;
+            ly = sh - win_h - my;
             break;
     }
 
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    *out_x = x;
-    *out_y = y;
+    if (lx < 0) lx = 0;
+    if (ly < 0) ly = 0;
+    *out_x = mon->x + lx;
+    *out_y = mon->y + ly;
+}
+
+static Window create_osd_window(OSDContext *osd, const AppConfig *config) {
+    Display *d = osd->display;
+    Window root = RootWindow(d, osd->screen);
+
+    XSetWindowAttributes attrs;
+    attrs.override_redirect = True;
+    attrs.background_pixel = config->bg_color;
+    attrs.border_pixel = config->border_on;
+
+    Window win = XCreateWindow(d, root, osd->park_x, osd->park_y, osd->width, osd->height,
+                               config->border_width,
+                               CopyFromParent, InputOutput,
+                               CopyFromParent,
+                               CWOverrideRedirect | CWBackPixel | CWBorderPixel,
+                               &attrs);
+    if (!win) {
+        return None;
+    }
+
+    XChangeProperty(d, win, osd->atom_net_wm_win_type, XA_ATOM, 32, PropModeReplace,
+                    (unsigned char *)&osd->atom_net_type_notification, 1);
+    XChangeProperty(d, win, osd->atom_net_wm_state, XA_ATOM, 32, PropModeReplace,
+                    (unsigned char *)&osd->atom_net_wm_state_above, 1);
+    XSelectInput(d, win, ExposureMask | ButtonPressMask);
+
+    // Pre-map the window once, fully transparent and off-screen. Showing the OSD later is then
+    // just "draw + move + opacity" in one batched request: no map/unmap round trip and no
+    // compositor map animation on each key press (this is what makes it feel instant).
+    osd_set_window_opacity_nf(osd, win, 0.0f);
+    XMoveWindow(d, win, osd->park_x, osd->park_y);
+    XMapWindow(d, win);
+    return win;
+}
+
+static bool ensure_osd_windows(OSDContext *osd, const AppConfig *config, int needed) {
+    if (needed > MAX_OSD_MONITORS) needed = MAX_OSD_MONITORS;
+    while (osd->window_count < needed) {
+        Window win = create_osd_window(osd, config);
+        if (!win) break;
+        osd->windows[osd->window_count++] = win;
+    }
+    return osd->window_count > 0;
 }
 
 bool osd_init(OSDContext *osd, Display *d, int screen, const AppConfig *config) {
@@ -95,49 +266,30 @@ bool osd_init(OSDContext *osd, Display *d, int screen, const AppConfig *config) 
     osd->current_key = KEY_CAPS_LOCK;
     osd->current_state = true;
     osd->current_opacity = 1.0f;
+    osd->park_x = -(osd->width + 200);
+    osd->park_y = -(osd->height + 200);
+
     osd->atom_net_opacity = XInternAtom(d, "_NET_WM_WINDOW_OPACITY", False);
+    osd->atom_net_wm_win_type = XInternAtom(d, "_NET_WM_WINDOW_TYPE", False);
+    osd->atom_net_type_notification = XInternAtom(d, "_NET_WM_WINDOW_TYPE_NOTIFICATION", False);
+    osd->atom_net_wm_state = XInternAtom(d, "_NET_WM_STATE", False);
+    osd->atom_net_wm_state_above = XInternAtom(d, "_NET_WM_STATE_ABOVE", False);
 
-    int win_x = 0, win_y = 0;
-    calculate_coords(d, screen, osd->width, osd->height, config, &win_x, &win_y);
+    // Initialize Cairo and XRandR dynamically
+    osd->cairo_available = cairo_api_load(&osd->cairo);
+    osd->randr_available = randr_api_load(&osd->randr);
 
-    Window root = RootWindow(d, screen);
+    MonitorRect targets[MAX_OSD_MONITORS];
+    int target_count = select_target_monitors(osd, config, targets, MAX_OSD_MONITORS);
+    if (target_count < 1) target_count = 1;
 
-    XSetWindowAttributes attrs;
-    attrs.override_redirect = True;
-    attrs.background_pixel = config->bg_color;
-    attrs.border_pixel = config->border_on;
-
-    osd->window = XCreateWindow(d, root, win_x, win_y, osd->width, osd->height,
-                                config->border_width,
-                                CopyFromParent, InputOutput,
-                                CopyFromParent,
-                                CWOverrideRedirect | CWBackPixel | CWBorderPixel,
-                                &attrs);
-
-    if (!osd->window) {
+    if (!ensure_osd_windows(osd, config, target_count)) {
         fprintf(stderr, "Error: Failed to create OSD window.\n");
         return false;
     }
 
-    // Set Window type to Notification
-    Atom net_wm_win_type = XInternAtom(d, "_NET_WM_WINDOW_TYPE", False);
-    Atom net_wm_type_notification = XInternAtom(d, "_NET_WM_WINDOW_TYPE_NOTIFICATION", False);
-    XChangeProperty(d, osd->window, net_wm_win_type, XA_ATOM, 32, PropModeReplace,
-                    (unsigned char *)&net_wm_type_notification, 1);
-
-    // Keep window on top
-    Atom net_wm_state = XInternAtom(d, "_NET_WM_STATE", False);
-    Atom net_wm_state_above = XInternAtom(d, "_NET_WM_STATE_ABOVE", False);
-    XChangeProperty(d, osd->window, net_wm_state, XA_ATOM, 32, PropModeReplace,
-                    (unsigned char *)&net_wm_state_above, 1);
-
-    XSelectInput(d, osd->window, ExposureMask | ButtonPressMask);
-
-    osd->pixmap = XCreatePixmap(d, osd->window, osd->width, osd->height, DefaultDepth(d, screen));
-    osd->gc = XCreateGC(d, osd->window, 0, NULL);
-
-    // Initialize Cairo dynamically
-    osd->cairo_available = cairo_api_load(&osd->cairo);
+    osd->pixmap = XCreatePixmap(d, osd->windows[0], osd->width, osd->height, DefaultDepth(d, screen));
+    osd->gc = XCreateGC(d, osd->windows[0], 0, NULL);
 
     char **missing = NULL;
     int missing_count = 0;
@@ -146,23 +298,17 @@ bool osd_init(OSDContext *osd, Display *d, int screen, const AppConfig *config) 
         "-*-segoe ui-medium-r-*-*-14-*-*-*-*-*-*-*,-*-dejavu sans-medium-r-*-*-14-*-*-*-*-*-*-*,-*-liberation sans-medium-r-*-*-14-*-*-*-*-*-*-*,-*-helvetica-medium-r-*-*-14-*-*-*-*-*-*-*,-*-*-medium-r-*-*-14-*-*-*-*-*-*-*,fixed",
         &missing, &missing_count, &def_str);
 
-    // Pre-map the window once, fully transparent and off-screen. Showing the OSD later is then
-    // just "draw + move + opacity" in one batched request: no map/unmap round trip and no
-    // compositor map animation on each key press (this is what makes it feel instant).
-    osd_set_opacity_nf(osd, 0.0f);
-    XMoveWindow(d, osd->window, osd_hidden_x(osd), osd_hidden_y(osd));
-    XMapWindow(d, osd->window);
     XFlush(d);
-
     return true;
 }
 
 void osd_destroy(OSDContext *osd) {
     if (!osd || !osd->display) return;
 
-    // Do NOT dlclose Cairo handle: Cairo registers display-close hooks in X11
-    // that are invoked during XCloseDisplay(). Unmapping Cairo causes a segfault.
+    // Do NOT dlclose Cairo or XRandR handles: X11 extensions may register display-close hooks
+    // invoked during XCloseDisplay(). Unmapping them can cause a segfault.
     osd->cairo_available = false;
+    osd->randr_available = false;
 
     if (osd->pixmap) {
         XFreePixmap(osd->display, osd->pixmap);
@@ -176,15 +322,19 @@ void osd_destroy(OSDContext *osd) {
         XFreeFontSet(osd->display, osd->font_title);
         osd->font_title = NULL;
     }
-    if (osd->window) {
-        XDestroyWindow(osd->display, osd->window);
-        osd->window = None;
+    for (int i = 0; i < osd->window_count; i++) {
+        if (osd->windows[i]) {
+            XDestroyWindow(osd->display, osd->windows[i]);
+            osd->windows[i] = None;
+        }
     }
+    osd->window_count = 0;
+    osd->active_window_count = 0;
     osd->visible = false;
 }
 
 void osd_set_opacity(OSDContext *osd, float opacity) {
-    if (!osd || !osd->display || !osd->window) return;
+    if (!osd || !osd->display || osd->window_count == 0) return;
     osd_set_opacity_nf(osd, opacity);
     XFlush(osd->display);
 }
@@ -271,8 +421,12 @@ static void osd_draw(OSDContext *osd, const AppConfig *config) {
         }
     }
 
-    // Copy Pixmap to Window
-    XCopyArea(d, pix, osd->window, gc, 0, 0, w, h, 0, 0);
+    // Copy Pixmap to every active OSD window
+    for (int i = 0; i < osd->active_window_count; i++) {
+        if (osd->windows[i]) {
+            XCopyArea(d, pix, osd->windows[i], gc, 0, 0, w, h, 0, 0);
+        }
+    }
 }
 
 void osd_redraw(OSDContext *osd, const AppConfig *config) {
@@ -282,7 +436,7 @@ void osd_redraw(OSDContext *osd, const AppConfig *config) {
 }
 
 void osd_show(OSDContext *osd, const AppConfig *config, LockKeyType key, bool is_on) {
-    if (!osd || !osd->display || !osd->window) return;
+    if (!osd || !osd->display || osd->window_count == 0) return;
 
     osd->current_key = key;
     osd->current_state = is_on;
@@ -290,6 +444,14 @@ void osd_show(OSDContext *osd, const AppConfig *config, LockKeyType key, bool is
 
     // Start the timeline first: the clock must begin at the key press, not after X round trips.
     clock_gettime(CLOCK_MONOTONIC, &osd->show_time);
+
+    // Re-query monitors on every show so hotplugging / layout changes take effect immediately.
+    MonitorRect targets[MAX_OSD_MONITORS];
+    int target_count = select_target_monitors(osd, config, targets, MAX_OSD_MONITORS);
+    if (target_count <= 0) return;
+
+    ensure_osd_windows(osd, config, target_count);
+    if (target_count > osd->window_count) target_count = osd->window_count;
 
     // Compute text length to dynamically size the box if text is longer
     const char *text = indicator_get_status_text(config, key, is_on);
@@ -319,26 +481,41 @@ void osd_show(OSDContext *osd, const AppConfig *config, LockKeyType key, bool is
         }
     }
 
-    // Resize window and pixmap if width changed (only happens for longer custom texts)
+    // Resize windows and pixmap if width changed (only happens for longer custom texts)
     if (target_w != osd->width) {
         osd->width = target_w;
         if (osd->pixmap) {
             XFreePixmap(osd->display, osd->pixmap);
-            osd->pixmap = XCreatePixmap(osd->display, osd->window, osd->width, osd->height,
+            osd->pixmap = XCreatePixmap(osd->display, osd->windows[0], osd->width, osd->height,
                                         DefaultDepth(osd->display, osd->screen));
         }
-        XResizeWindow(osd->display, osd->window, osd->width, osd->height);
+        for (int i = 0; i < osd->window_count; i++) {
+            if (osd->windows[i]) {
+                XResizeWindow(osd->display, osd->windows[i], osd->width, osd->height);
+            }
+        }
     }
 
-    int win_x = 0, win_y = 0;
-    calculate_coords(osd->display, osd->screen, osd->width, osd->height, config, &win_x, &win_y);
+    // Park and hide any previously active windows that are no longer targeted.
+    for (int i = target_count; i < osd->window_count; i++) {
+        if (osd->windows[i]) {
+            osd_set_window_opacity_nf(osd, osd->windows[i], 0.0f);
+            XMoveWindow(osd->display, osd->windows[i], osd->park_x, osd->park_y);
+        }
+    }
+
+    osd->active_window_count = target_count;
 
     // Batch everything into ONE write to the X server, ordered so the compositor never shows a
     // stale frame: 1) paint the new content while still off-screen/transparent,
     // 2) move into place, 3) raise, 4) make opaque last.
     osd_draw(osd, config);
-    XMoveWindow(osd->display, osd->window, win_x, win_y);
-    XRaiseWindow(osd->display, osd->window);
+    for (int i = 0; i < osd->active_window_count; i++) {
+        int win_x = 0, win_y = 0;
+        calculate_coords(&targets[i], osd->width, osd->height, config, &win_x, &win_y);
+        XMoveWindow(osd->display, osd->windows[i], win_x, win_y);
+        XRaiseWindow(osd->display, osd->windows[i]);
+    }
     osd_set_opacity_nf(osd, 1.0f);
     XFlush(osd->display);
     osd->visible = true;
@@ -361,11 +538,16 @@ void osd_show(OSDContext *osd, const AppConfig *config, LockKeyType key, bool is
 }
 
 void osd_hide(OSDContext *osd) {
-    if (!osd || !osd->display || !osd->window) return;
+    if (!osd || !osd->display || osd->window_count == 0) return;
     if (osd->visible) {
-        // Keep the window mapped: just make it transparent and park it off-screen.
+        // Keep the windows mapped: just make them transparent and park them off-screen.
         osd_set_opacity_nf(osd, 0.0f);
-        XMoveWindow(osd->display, osd->window, osd_hidden_x(osd), osd_hidden_y(osd));
+        for (int i = 0; i < osd->window_count; i++) {
+            if (osd->windows[i]) {
+                XMoveWindow(osd->display, osd->windows[i], osd->park_x, osd->park_y);
+            }
+        }
+        osd->active_window_count = 0;
         XFlush(osd->display);
         osd->visible = false;
     }
@@ -435,7 +617,15 @@ long osd_get_remaining_ms(const OSDContext *osd) {
 
 void osd_handle_event(OSDContext *osd, const AppConfig *config, XEvent *ev) {
     if (!osd || !ev) return;
-    if (ev->xany.window != osd->window) return;
+
+    bool is_osd_win = false;
+    for (int i = 0; i < osd->window_count; i++) {
+        if (osd->windows[i] && ev->xany.window == osd->windows[i]) {
+            is_osd_win = true;
+            break;
+        }
+    }
+    if (!is_osd_win) return;
 
     if (ev->type == Expose && ev->xexpose.count == 0) {
         osd_redraw(osd, config);

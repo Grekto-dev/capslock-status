@@ -100,6 +100,8 @@ void config_set_defaults(AppConfig *config) {
     // OSD appearance (identical to cli_preview.png)
     config->show_osd = true;
     config->position = POS_BOTTOM_RIGHT;
+    memset(config->monitor, 0, sizeof(config->monitor));
+    strncpy(config->monitor, "primary", sizeof(config->monitor) - 1);
     config->margin_x = 24;
     config->margin_y = 52;
     config->duration_ms = 500;
@@ -234,6 +236,8 @@ bool config_save_default_if_missing(const char *path) {
     fprintf(f, "[overlay]\n");
     fprintf(f, "# Position: top-left, top-center, top-right, center, bottom-left, bottom-center, bottom-right\n");
     fprintf(f, "position = bottom-right\n");
+    fprintf(f, "# Monitor: primary, all, or a specific output name (e.g. HDMI-1, HDMI-2, DP-1)\n");
+    fprintf(f, "monitor = primary\n");
     fprintf(f, "margin_x = 24\n");
     fprintf(f, "margin_y = 52\n");
     fprintf(f, "duration_ms = 500\n");
@@ -325,6 +329,10 @@ bool config_load(AppConfig *config, const char *custom_path) {
         // [overlay]
         else if (strcasecmp(current_section, "overlay") == 0) {
             if (strcasecmp(key, "position") == 0) config->position = config_parse_position(val);
+            else if (strcasecmp(key, "monitor") == 0 && val[0] != '\0') {
+                memset(config->monitor, 0, sizeof(config->monitor));
+                strncpy(config->monitor, val, sizeof(config->monitor) - 1);
+            }
             else if (strcasecmp(key, "margin_x") == 0) config->margin_x = atoi(val);
             else if (strcasecmp(key, "margin_y") == 0) config->margin_y = atoi(val);
             else if (strcasecmp(key, "duration_ms") == 0) config->duration_ms = atoi(val);

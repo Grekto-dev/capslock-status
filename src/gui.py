@@ -79,6 +79,11 @@ TRANSLATIONS = {
         "pos_bottom-left": "Inferior Esquerdo",
         "pos_bottom-center": "Inferior Centro",
         "pos_bottom-right": "Inferior Direito (Padrão)",
+        "card_monitor_title": "MONITOR DE EXIBIÇÃO",
+        "lbl_monitor": "Exibir aviso em:",
+        "mon_all": "Todos os monitores",
+        "mon_primary": "Monitor principal",
+        "mon_disconnected": "desconectado",
         "btn_test": "Testar Aviso na Tela (Fade In / Fade Out)",
         "card_tray_title": "BANDEJA INTELIGENTE (SMART TRAY)",
         "cb_smart_tray": "Ocultar ícones da barra quando a respectiva tecla estiver inativa",
@@ -133,6 +138,11 @@ TRANSLATIONS = {
         "pos_bottom-left": "Bottom Left",
         "pos_bottom-center": "Bottom Center",
         "pos_bottom-right": "Bottom Right (Default)",
+        "card_monitor_title": "DISPLAY MONITOR",
+        "lbl_monitor": "Show indicator on:",
+        "mon_all": "All monitors",
+        "mon_primary": "Primary monitor",
+        "mon_disconnected": "disconnected",
         "btn_test": "Test Notification Display (Fade In / Fade Out)",
         "card_tray_title": "SMART TRAY ICONS",
         "cb_smart_tray": "Hide tray icons when the respective key is inactive",
@@ -187,6 +197,11 @@ TRANSLATIONS = {
         "pos_bottom-left": "Inferior Izquierda",
         "pos_bottom-center": "Inferior Centro",
         "pos_bottom-right": "Inferior Derecha (Por defecto)",
+        "card_monitor_title": "MONITOR DE VISUALIZACIÓN",
+        "lbl_monitor": "Mostrar aviso en:",
+        "mon_all": "Todos los monitores",
+        "mon_primary": "Monitor principal",
+        "mon_disconnected": "desconectado",
         "btn_test": "Probar Aviso en Pantalla (Fade In / Fade Out)",
         "card_tray_title": "BANDEJA INTELIGENTE (SMART TRAY)",
         "cb_smart_tray": "Ocultar iconos de la bandeja si la tecla está inactiva",
@@ -241,6 +256,11 @@ TRANSLATIONS = {
         "pos_bottom-left": "En bas à gauche",
         "pos_bottom-center": "En bas au centre",
         "pos_bottom-right": "En bas à droite (Défaut)",
+        "card_monitor_title": "MONITEUR D'AFFICHAGE",
+        "lbl_monitor": "Afficher sur :",
+        "mon_all": "Tous les moniteurs",
+        "mon_primary": "Moniteur principal",
+        "mon_disconnected": "déconnecté",
         "btn_test": "Tester la notification (Fondu entrant / sortant)",
         "card_tray_title": "ZONE DE NOTIFICATION INTELLIGENTE",
         "cb_smart_tray": "Masquer les icônes lorsque la touche est inactive",
@@ -295,6 +315,11 @@ TRANSLATIONS = {
         "pos_bottom-left": "Unten links",
         "pos_bottom-center": "Unten Mitte",
         "pos_bottom-right": "Unten rechts (Standard)",
+        "card_monitor_title": "ANZEIGEMONITOR",
+        "lbl_monitor": "Anzeigen auf:",
+        "mon_all": "Alle Monitore",
+        "mon_primary": "Hauptmonitor",
+        "mon_disconnected": "getrennt",
         "btn_test": "Bildschirmanzeige testen (Fade In / Fade Out)",
         "card_tray_title": "INTELLIGENTE SYMBOLE (SMART TRAY)",
         "cb_smart_tray": "Symbole ausblenden, wenn Taste inaktiv ist",
@@ -349,6 +374,11 @@ TRANSLATIONS = {
         "pos_bottom-left": "In basso a sinistra",
         "pos_bottom-center": "In basso al centro",
         "pos_bottom-right": "In basso a destra (Predefinito)",
+        "card_monitor_title": "MONITOR DI VISUALIZZAZIONE",
+        "lbl_monitor": "Mostra avviso su:",
+        "mon_all": "Tutti i monitor",
+        "mon_primary": "Monitor principale",
+        "mon_disconnected": "disconnesso",
         "btn_test": "Prova Notifica a Schermo (Fade In / Fade Out)",
         "card_tray_title": "ICONE INTELLIGENTI (SMART TRAY)",
         "cb_smart_tray": "Nascondi icone se il relativo tasto è disattivato",
@@ -425,7 +455,7 @@ class CapsLockSettingsWindow(Gtk.Window):
         else:
             super().__init__(title="CapsLock Status")
         self.app = app
-        self.set_default_size(630, 440)
+        self.set_default_size(630, 520)
         self.set_resizable(False)
         self.set_position(Gtk.WindowPosition.CENTER)
 
@@ -481,12 +511,29 @@ class CapsLockSettingsWindow(Gtk.Window):
         self.connect("delete-event", self.on_delete_event)
         self.connect("destroy", self.on_destroy)
 
+        # Keep monitor list up to date if displays are plugged/unplugged while settings is open
+        self._monitor_signal_ids = []
+        disp = Gdk.Display.get_default()
+        if disp:
+            for sig in ("monitor-added", "monitor-removed"):
+                try:
+                    sid = disp.connect(sig, lambda *args: self.populate_monitors())
+                    self._monitor_signal_ids.append((disp, sid))
+                except Exception:
+                    pass
+
     def on_delete_event(self, widget, event):
         if self.app:
             self.app.win = None
         return False
 
     def on_destroy(self, widget):
+        for disp, sid in getattr(self, "_monitor_signal_ids", []):
+            try:
+                disp.disconnect(sid)
+            except Exception:
+                pass
+        self._monitor_signal_ids = []
         if self.app:
             self.app.win = None
         else:
@@ -701,6 +748,26 @@ class CapsLockSettingsWindow(Gtk.Window):
 
         container.pack_start(card_pos, False, False, 0)
 
+        # Card 3: Monitor de Exibição
+        card_monitor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card_monitor.get_style_context().add_class("mint-card")
+
+        self.lbl_monitor_title = Gtk.Label(label="", xalign=0)
+        self.lbl_monitor_title.get_style_context().add_class("mint-card-title")
+        card_monitor.pack_start(self.lbl_monitor_title, False, False, 0)
+
+        mon_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.lbl_monitor = Gtk.Label(label="", xalign=0)
+        mon_box.pack_start(self.lbl_monitor, False, False, 0)
+
+        self._updating_monitors = False
+        self.monitor_combo = Gtk.ComboBoxText()
+        self.monitor_combo.connect("changed", self.on_monitor_change)
+        mon_box.pack_start(self.monitor_combo, True, True, 0)
+        card_monitor.pack_start(mon_box, False, False, 0)
+
+        container.pack_start(card_monitor, False, False, 0)
+
         # Test Button
         self.btn_test = Gtk.Button()
         self.btn_test.get_style_context().add_class("suggested-action")
@@ -814,7 +881,7 @@ class CapsLockSettingsWindow(Gtk.Window):
         text_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         footer_box.pack_start(text_vbox, True, True, 0)
 
-        lbl_name = Gtk.Label(label="CapsLock Status  v1.0.0")
+        lbl_name = Gtk.Label(label="CapsLock Status  v1.1.0")
         lbl_name.get_style_context().add_class("footer-title")
         lbl_name.set_xalign(0)
         text_vbox.pack_start(lbl_name, False, False, 0)
@@ -858,6 +925,9 @@ class CapsLockSettingsWindow(Gtk.Window):
         self.lbl_pos_title.set_text(t["card_pos_title"])
         for pos_key, rb in self.rb_positions.items():
             rb.set_label(t.get(f"pos_{pos_key}", pos_key))
+        self.lbl_monitor_title.set_text(t["card_monitor_title"])
+        self.lbl_monitor.set_text(t["lbl_monitor"])
+        self.populate_monitors()
         self.btn_test.set_label(t["btn_test"])
 
         # Advanced tab
@@ -917,6 +987,74 @@ class CapsLockSettingsWindow(Gtk.Window):
         self.lbl_time.set_text(f"{val} ms")
         if not self.config.has_section("overlay"): self.config.add_section("overlay")
         self.config.set("overlay", "duration_ms", str(val))
+        self.save_and_notify()
+
+    def populate_monitors(self):
+        if not hasattr(self, "monitor_combo"):
+            return
+        t = TRANSLATIONS.get(self.curr_lang, TRANSLATIONS["en-GB"])
+        saved = self.config.get("overlay", "monitor", fallback="primary").strip() or "primary"
+
+        self._updating_monitors = True
+        try:
+            self.monitor_combo.remove_all()
+            self.monitor_combo.append("all", t["mon_all"])
+
+            primary_desc = None
+            others = []
+            seen_ids = {"all", "primary"}
+
+            disp = Gdk.Display.get_default()
+            if disp:
+                n = disp.get_n_monitors()
+                for i in range(n):
+                    mon = disp.get_monitor(i)
+                    if not mon:
+                        continue
+                    name = mon.get_model() or f"Monitor-{i + 1}"
+                    geom = mon.get_geometry()
+                    res = f"{geom.width}×{geom.height}" if geom.width > 0 and geom.height > 0 else ""
+                    if mon.is_primary():
+                        primary_desc = f"{name} ({res})" if res else name
+                    else:
+                        label = f"{name} ({res})" if res else name
+                        others.append((name, label))
+
+            if primary_desc:
+                self.monitor_combo.append("primary", f"{t['mon_primary']} — {primary_desc}")
+            else:
+                self.monitor_combo.append("primary", t["mon_primary"])
+
+            for mon_id, mon_label in others:
+                if mon_id not in seen_ids:
+                    self.monitor_combo.append(mon_id, mon_label)
+                    seen_ids.add(mon_id)
+
+            # Match saved value case-insensitively against known options
+            matched_id = None
+            for cand in seen_ids:
+                if cand.lower() == saved.lower():
+                    matched_id = cand
+                    break
+
+            if matched_id is not None:
+                self.monitor_combo.set_active_id(matched_id)
+            else:
+                # Preserve a saved monitor that is currently disconnected (or promoted to primary)
+                self.monitor_combo.append(saved, f"{saved} ({t['mon_disconnected']})")
+                self.monitor_combo.set_active_id(saved)
+        finally:
+            self._updating_monitors = False
+
+    def on_monitor_change(self, combo):
+        if getattr(self, "_updating_monitors", False):
+            return
+        mon = combo.get_active_id()
+        if not mon:
+            return
+        if not self.config.has_section("overlay"):
+            self.config.add_section("overlay")
+        self.config.set("overlay", "monitor", mon)
         self.save_and_notify()
 
     def on_pos_change(self, rb, name):

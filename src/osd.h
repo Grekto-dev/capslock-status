@@ -3,18 +3,36 @@
 
 #include "indicator.h"
 #include "cairo_api.h"
+#include "randr_api.h"
 #include <time.h>
+
+#define MAX_OSD_MONITORS 16
+
+typedef struct {
+    int x;
+    int y;
+    int width;
+    int height;
+    bool primary;
+    char name[128];
+} MonitorRect;
 
 typedef struct {
     Display *display;
     int screen;
-    Window window;
+    Window windows[MAX_OSD_MONITORS];
+    int window_count;
+    int active_window_count;
+    int park_x;
+    int park_y;
     Pixmap pixmap;
     GC gc;
     XFontSet font_title;
     XFontSet font_status;
     CairoAPI cairo;
     bool cairo_available;
+    RandrAPI randr;
+    bool randr_available;
     int width;
     int height;
     bool visible;
@@ -23,6 +41,10 @@ typedef struct {
     int total_duration_ms;
     float current_opacity;
     Atom atom_net_opacity;
+    Atom atom_net_wm_win_type;
+    Atom atom_net_type_notification;
+    Atom atom_net_wm_state;
+    Atom atom_net_wm_state_above;
     LockKeyType current_key;
     bool current_state;
 } OSDContext;

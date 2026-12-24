@@ -6,7 +6,7 @@
 #include <stdbool.h>
 
 #define APP_NAME "CapsLock Status"
-#define APP_VERSION "1.0.0"
+#define APP_VERSION "1.1.0"
 #define DEFAULT_CONFIG_FILE "config.ini"
 #define CONFIG_DIR_NAME "capslock-status"
 #define LEGACY_CONFIG_DIR_NAME "capslock-indicator"
@@ -61,6 +61,7 @@ typedef struct {
     // OSD appearance (matches Windows cli_preview.png: 176x42, #424242 bg, #4DB434/#B4344D border)
     bool show_osd;
     OSDPosition position;
+    char monitor[128];         // "primary" (default), "all", or RandR output name (e.g. "HDMI-1")
     int margin_x;
     int margin_y;
     int duration_ms;           // Milliseconds to display OSD (default 1200)

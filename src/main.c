@@ -114,7 +114,7 @@ static void launch_menu(int x, int y) {
 
 static void print_usage(const char *prog_name) {
     printf("Uso: %s [OPÇÕES]\n\n", prog_name);
-    printf("CapsLock Status v1.0.0 (Port nativo e ultra-leve para Linux)\n");
+    printf("CapsLock Status v%s (Port nativo e ultra-leve para Linux)\n", APP_VERSION);
     printf("Baseado no projeto original CapsLockIndicator de Jonas Kohl.\n");
     printf("Projetado para consumo irrisório de CPU/RAM (< 3 MB RSS) e hardware modesto.\n\n");
     printf("Opções principais:\n");
@@ -128,6 +128,7 @@ static void print_usage(const char *prog_name) {
     printf("\nOpções do OSD (Aviso na tela):\n");
     printf("      --no-osd             Desativa o aviso visual na tela\n");
     printf("      --position POS       Posição: bottom-right, bottom-center, top-right, center, etc.\n");
+    printf("      --monitor MON        Monitor: primary, all, ou nome da saída (ex.: HDMI-1, HDMI-2)\n");
     printf("      --duration MS        Tempo de exibição do aviso em milissegundos (padrão: 1200)\n");
     printf("      --sticky             Mantém o aviso visível na tela enquanto a tecla estiver ativada\n");
     printf("\nIntegração e Autoinício:\n");
@@ -213,6 +214,7 @@ int main(int argc, char **argv) {
     int opt_sticky = -1;
     int opt_duration = -1;
     char *opt_position = NULL;
+    char *opt_monitor = NULL;
 
     static struct option long_options[] = {
         {"help",                no_argument,       0, 'h'},
@@ -228,6 +230,7 @@ int main(int argc, char **argv) {
         {"sticky",              no_argument,       0, 1004},
         {"duration",            required_argument, 0, 1005},
         {"position",            required_argument, 0, 1006},
+        {"monitor",             required_argument, 0, 1007},
         {"install-autostart",   no_argument,       0, 1011},
         {"uninstall-autostart", no_argument,       0, 1012},
         {"config",              required_argument, 0, 'c'},
@@ -275,6 +278,9 @@ int main(int argc, char **argv) {
                 break;
             case 1006: // --position
                 opt_position = optarg;
+                break;
+            case 1007: // --monitor
+                opt_monitor = optarg;
                 break;
             case 1011: // --install-autostart
                 return install_autostart() ? 0 : 1;
@@ -359,6 +365,10 @@ int main(int argc, char **argv) {
     if (opt_sticky != -1) config.sticky = (opt_sticky == 1);
     if (opt_duration != -1) config.duration_ms = opt_duration;
     if (opt_position) config.position = config_parse_position(opt_position);
+    if (opt_monitor && opt_monitor[0] != '\0') {
+        memset(config.monitor, 0, sizeof(config.monitor));
+        strncpy(config.monitor, opt_monitor, sizeof(config.monitor) - 1);
+    }
 
     // Handle --test
     if (test_mode) {
